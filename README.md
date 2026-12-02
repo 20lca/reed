@@ -73,6 +73,24 @@ Set `finished=false` (or `0`) for an in-progress production snapshot. Its result
 
 Set `calculation_kind=simulation` to run the simulation workflow with the same upload/job/result/consume lifecycle. Simulation results are not DPP documents; they include product total, A1 raw materials, A2 transport, and A3 machining operation contributions. Each machining operation exposes its scenario-derived `amount` and climate-impact `score` in kg CO2-eq. `calculation_kind` defaults to `monitoring`.
 
+Sensor CSVs must supply `Power_Active` in watts (W), with one sample per second.
+Upload these values without converting them to kW or applying a manual factor of 1,000.
+The shared pipeline aggregates energy in Wh and duration in hours, derives average
+power in W, and converts it once to TJ per operation-hour using `3.6e-9`.
+Measured tool-hours then scale the operation demand once. For example, 1,000 W
+over two hours consumes 2 kWh, or `7.2e-6` TJ. Electricity activities must use TJ.
+Overrides apply only to hourly tool activities already linked to the selected
+electricity market. `Energy_Total` is retained for meter diagnostics and does not
+replace the power-based calculation. Reported hourly operation amounts are hours;
+other inputs, such as machine infrastructure, retain their model units.
+
+These unit rules apply to simulation and both finished and unfinished monitoring.
+After updating the package, restart the API process so its worker loads the new code.
+Existing completed results are stored artifacts and are not recalculated by a restart.
+For an identical upload, the API reuses an existing unconsumed job until expiry.
+To recalculate earlier results, first retrieve and retain them, explicitly consume
+them with the endpoint below, then submit the archive again.
+
 Poll the job until `status` is `completed` or `failed`:
 
 ```powershell

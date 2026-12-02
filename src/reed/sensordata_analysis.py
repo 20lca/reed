@@ -637,7 +637,7 @@ def build_final_df(
             else:
                 raise ValueError(msg)
 
-        # Energy consumption from active power (assumes Power_Active in W and 1-second sampling)
+        # W * 1 second / 3600 = Wh; keep power in W throughout aggregation.
         merged_df["energy_consumption"] = merged_df["Power_Active"] / 3600.0
 
         merged_df = merged_df.reset_index()
@@ -822,6 +822,7 @@ def sum_by_reed_tool(
     group_cols=("company", "event_id", "reed tool"),
     cols_to_sum=("energy_consumption", "hours"),
 ):
+    """Sum energy (Wh) and duration (hours), then derive average power (W)."""
     result = (
         df.drop(columns=["Tool_Number", "seconds"], errors="ignore")
         .groupby(list(group_cols), as_index=False)

@@ -111,6 +111,22 @@ Files that must survive across releases live in the shared directory:
 
 Each release symlinks `data/` into itself; the venv is shared across all releases.
 
+### Calculation code and sensor units
+
+CI installs each release into the shared venv and restarts `reed`, which reloads
+the API and its calculation worker together. The worker imports the shared
+`reed.swapping_data` helper; no separate server-side unit patch is required.
+Supply `Power_Active` in W at one sample per second. Remove any client-side
+W-to-kW conversion or factor-of-1,000 workaround before submitting sensor data.
+The pipeline converts W to TJ per operation-hour once, using `3.6e-9`, and then
+applies measured operation-hours. Do not rescale the Brightway model exchanges
+to compensate for the previous scenario-conversion error.
+
+Results already stored under `shared/storage` retain their original values.
+After deployment, retrieve and retain an old result before explicitly consuming
+it and submitting the same archive again. Identical unconsumed submissions are
+idempotent and return the existing job rather than recalculating it.
+
 ### Uploading data files manually
 
 The following files are **not** deployed by CI and must be uploaded to the server once

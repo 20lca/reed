@@ -153,12 +153,13 @@ class ReedCalculationPipeline:
             ) from exc
 
         scenario_consumer = a3_activity
-        if payload.calculation_kind == "simulation" or not payload.finished:
-            from reed.LCA_functions import get_machining_activity
+        from reed.LCA_functions import get_machining_activity
 
-            try:
-                scenario_consumer = get_machining_activity(product_activity)
-            except ValueError as exc:
+        try:
+            scenario_consumer = get_machining_activity(product_activity)
+        except ValueError as exc:
+            # Some finished models consume tool-hours directly in A3.
+            if payload.calculation_kind == "simulation" or not payload.finished:
                 raise PipelineError("machining_activity_not_found", str(exc)) from exc
 
         tools = tool_energy_by_company_and_event.index.get_level_values(
@@ -169,6 +170,8 @@ class ReedCalculationPipeline:
         }
 
         electricity = self._get_electricity_activity(bonsai, country)
+        # Aggregation keeps Power_Active in W; the shared helper converts once
+        # to TJ per operation-hour. Consumer scenarios apply the measured hours.
         scenarios = build_scenarios_from_power_active(
             tool_energy_by_company_and_event, found, electricity
         )

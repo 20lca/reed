@@ -12,7 +12,7 @@ class NormalizedSensorRecord(BaseModel):
 
     timestamp: str
     Tool_Number: float
-    Power_Active: float
+    Power_Active: float = Field(description="Active power in watts (W), sampled once per second")
     Energy_Total: float | None = None
 
 

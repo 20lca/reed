@@ -64,7 +64,15 @@ def get_product_id_for_activity(activity):
         return activity.id
 
 def build_scenarios_from_power_active(tool_energy_by_company_and_event, found, electricity_act):
-    
+    """Override existing electricity inputs of matching hourly tool activities.
+
+    ``Power_Active`` is average power in W. For an activity producing one
+    operation-hour, multiply by 3.6e-9 to obtain TJ per hour of operation.
+    Match the supplied electricity activity by ID, so database iteration order
+    cannot select another country's tool or introduce an additional grid input.
+    """
+    if electricity_act.get("unit") != "TJ":
+        raise ValueError("Electricity scenario activity must use TJ units")
     df_reset = tool_energy_by_company_and_event.reset_index()
 
     # get company + event_id (only one exists)
@@ -80,22 +88,31 @@ def build_scenarios_from_power_active(tool_energy_by_company_and_event, found, e
     original_vals = []
     swapped_vals = []
 
-    for tool, matches in found.items():
-        hour_matches = [a for a in matches if a.get("unit") == "hour"]
-        if not hour_matches:
-            continue
-
-        act = hour_matches[0]
-
+    seen = set()
+    for tool, matches in sorted(found.items()):
         if tool not in pa_by_tool.index:
             continue
 
-        orig = electricity_input_amount(act, electricity_act)
-        swap = float(pa_by_tool.loc[tool])* 3.6e-6 #kWh --> TJ
+        swap = float(pa_by_tool.loc[tool]) * 3.6e-9  # W -> TJ per operation-hour
+        hour_matches = sorted(
+            (act for act in matches if act.get("unit") == "hour"),
+            key=lambda act: act.id,
+        )
+        for act in hour_matches:
+            row = (electricity_product_id, act.id)
+            if row in seen:
+                continue
+            electricity_exchanges = [
+                exc for exc in act.technosphere()
+                if exc.input.id == electricity_act.id
+            ]
+            if not electricity_exchanges:
+                continue
 
-        rows.append((electricity_product_id, act.id))
-        original_vals.append(orig)
-        swapped_vals.append(swap)
+            rows.append(row)
+            original_vals.append(sum(float(exc["amount"]) for exc in electricity_exchanges))
+            swapped_vals.append(swap)
+            seen.add(row)
 
     scenarios = pd.DataFrame(
         {"original": original_vals, scenario_name: swapped_vals},

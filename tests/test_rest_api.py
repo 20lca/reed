@@ -145,6 +145,131 @@ def make_split_lca_tar_archive() -> tuple[str, bytes]:
     return "goimek - machine.tar", buffer.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("calculation_kind", "finished"),
+    [("simulation", False), ("simulation", True), ("monitoring", False), ("monitoring", True)],
+)
+def test_api_worker_preserves_watts_and_applies_hours_once(
+    monkeypatch, storage_root, calculation_kind, finished
+):
+    import bw2data as bd
+
+    from reed.jobs.service import CalculationService
+    from reed import sensordata_analysis
+
+    project_name = f"test-api-units-{uuid4().hex}"
+    previous_project = bd.projects.current
+    bd.projects.set_current(project_name)
+    try:
+        bd.Database("unit-test-biosphere").write({
+            ("unit-test-biosphere", "co2"): {
+                "name": "CO2", "unit": "kilogram", "type": "emission",
+                "categories": ("air",),
+            }
+        })
+        flow = ("unit-test-biosphere", "co2")
+        method = ("unit-test-climate",)
+        bd.Method(method).register(unit="kg CO2eq")
+        bd.Method(method).write([(flow, 1.0)])
+
+        def process(db, code, name, unit, exchanges=(), location="ES"):
+            return {
+                "name": name, "unit": unit, "location": location,
+                "exchanges": [
+                    {"input": (db, code), "type": "production", "amount": 1.0},
+                    *exchanges,
+                ],
+            }
+
+        def exchange(db, code, amount, kind="technosphere"):
+            return {"input": (db, code), "type": kind, "amount": amount}
+
+        bd.Database("unit-test-grid").write({
+            ("unit-test-grid", location): process(
+                "unit-test-grid", location, "production of electricity (market for)",
+                "TJ", [exchange(*flow, 1e9, "biosphere")], location,
+            ) for location in ("GB", "ES")
+        })
+        bd.Database("reed").write({
+            ("reed", "gb-tool"): process(
+                "reed", "gb-tool", "drilling, soraluce", "hour",
+                [exchange("unit-test-grid", "GB", 0.01)], "GB",
+            ),
+            ("reed", "tool"): process(
+                "reed", "tool", "drilling, soraluce", "hour",
+                [exchange("unit-test-grid", "ES", 0.01)],
+            ),
+            ("reed", "machining"): process(
+                "reed", "machining", "Soraluce machining, Goimek", "unit",
+                [exchange("reed", "tool", 100.0)],
+            ),
+            ("reed", "a1"): process(
+                "reed", "a1", "GOIMEK A1: materials", "unit",
+                [exchange(*flow, 1.0, "biosphere")],
+            ),
+            ("reed", "a2"): process(
+                "reed", "a2", "GOIMEK A2: transport", "unit",
+                [exchange(*flow, 2.0, "biosphere")],
+            ),
+            ("reed", "a3"): process(
+                "reed", "a3", "GOIMEK A3: machining", "unit",
+                [exchange("reed", "machining", 1.0)],
+            ),
+            ("reed", "total"): process(
+                "reed", "total", "GOIMEK total", "unit",
+                [exchange("reed", phase, 1.0) for phase in ("a1", "a2", "a3")],
+            ),
+        })
+        monkeypatch.setattr(
+            sensordata_analysis, "load_tool_operation_keys",
+            lambda path: (
+                pd.DataFrame({"company": ["goimek"], "Tool_Number": [1], "OP TYPE": ["DRILLING"]}),
+                pd.DataFrame({"OP TYPE": ["DRILLING"], "reed tool": ["drilling, soraluce"]}),
+                pd.DataFrame(),
+            ),
+        )
+        # Drive the real worker synchronously; do not mock calculations or aggregation.
+        monkeypatch.setattr(CalculationService, "start_worker", lambda self: None)
+        settings = Config(
+            PROJECT_NAME=project_name, BONSAI_NAME="unit-test-grid",
+            lcia_gwp100=method, STORAGE_ROOT=storage_root / "storage",
+            IMPORT_BRIGHTWAY_ON_STARTUP=False,
+        )
+        filename, content = make_tar_archive(include_extra_csvs=False)
+        with TestClient(create_app(settings=settings)) as client:
+            response = post_archive(
+                client, filename=filename, content=content,
+                calculation_kind=calculation_kind, finished=finished,
+            )
+            assert response.status_code == 202
+            identifiers = response.json()
+            service = client.app.state.calculation_service
+            assert service.run_worker_once()
+            status = client.get(f"/v1/calculations/{identifiers['job_id']}").json()
+            assert status["status"] == "completed", status
+            result = client.get(f"/v1/results/{identifiers['result_id']}").json()
+
+        # (3600 W + 1800 W) * 1 s = 5400 J = 5.4e-9 TJ.
+        # Synthetic electricity emits 1e9 kg/TJ, so A3 must be exactly 5.4 kg.
+        if calculation_kind == "monitoring" and finished:
+            entries = result["DPP"][0]["carbonFootprint"]["ProductCarbonFootprints"]
+            assert [entry["PCF in kg CO2eq"] for entry in entries] == [1.0, 2.0, 5.4, 8.4]
+        else:
+            assert result["total_climate_impact_kg_co2eq"] == pytest.approx(8.4)
+            if calculation_kind == "simulation":
+                assert result["a3_machining"]["total_kg_co2eq"] == pytest.approx(5.4)
+                operations = result["a3_machining"]["operations"]
+            else:
+                operations = result["machining_contributions"]
+            assert operations == [{
+                "operation": "drilling, soraluce",
+                "amount": round(2 / 3600, 6), "score": 5.4,
+            }]
+    finally:
+        bd.projects.set_current(previous_project)
+        bd.projects.delete_project(project_name, delete_dir=True)
+
+
 def create_test_client(tmp_path: Path) -> tuple[TestClient, Config]:
     settings = Config(
         STORAGE_ROOT=tmp_path / "storage",
